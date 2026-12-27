@@ -1,0 +1,67 @@
+name: Docs website
+
+# Builds https://spacetechbusiness.github.io/omniworkspace-docs/ from the docs in
+# spacetechbusiness/omniworkspace (public, so no token is needed to read it).
+on:
+  schedule:
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  SITE: https://spacetechbusiness.github.io/omniworkspace-docs
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: spacetechbusiness/omniworkspace
+          ref: main
+          fetch-depth: 50
+      - name: Have the docs changed since the last publish?
+        id: check
+        run: |
+          now=$(git log -1 --format=%H -- README.md docs scripts/build-docs.mjs scripts/docs-site.css scripts/docs-site.js)
+          live=$(curl -fsS "$SITE/version.txt" 2>/dev/null | head -c 40 || true)
+          echo "docs commit: $now · published: ${live:-none}"
+          if [ "$now" != "$live" ] || [ "${{ github.event_name }}" != "schedule" ]; then echo "changed=true" >> "$GITHUB_OUTPUT"; else echo "changed=false" >> "$GITHUB_OUTPUT"; fi
+          echo "$now" > docs-version.txt
+      - uses: actions/setup-node@v4
+        if: steps.check.outputs.changed == 'true'
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - if: steps.check.outputs.changed == 'true'
+        run: npm ci --ignore-scripts
+      - name: Build the docs website
+        if: steps.check.outputs.changed == 'true'
+        run: npm run build:docs && cp docs-version.txt docs-site/version.txt
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.check.outputs.changed == 'true'
+        with:
+          path: docs-site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
